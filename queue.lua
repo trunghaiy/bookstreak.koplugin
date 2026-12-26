@@ -51,7 +51,7 @@ function Queue:flush()
 
     for _, payload in ipairs(items) do
         local result = self.api:post(payload)
-        if result then
+        if result and result.status == "ok" then
             sent = sent + 1
         else
             table.insert(remaining, payload)

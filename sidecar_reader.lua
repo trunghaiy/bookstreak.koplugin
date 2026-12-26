@@ -103,7 +103,7 @@ function SidecarReader:getAnnotations(book_path, since_timestamp)
                 text = text or "",
                 note = note,
                 chapter = ann.chapter,
-                page = ann.pageno,
+                page = ann.pageno and math.floor(ann.pageno) or nil,
                 color = ann.color,
                 created_at = created_at,
             })

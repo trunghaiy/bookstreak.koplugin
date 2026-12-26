@@ -5,6 +5,7 @@ local UIManager = require("ui/uimanager")
 local NetworkMgr = require("ui/network/manager")
 local logger = require("logger")
 local _ = require("gettext")
+local N_ = _.ngettext
 local T = require("ffi/util").template
 
 local Settings = require("settings")
@@ -368,6 +369,10 @@ function BookStreakSync:_doSyncAll()
 end
 
 function BookStreakSync:_showSyncResult(result)
+    local skipped_removed = result.books_skipped_removed or 0
+    local skipped_removed_msg = T(N_("1 book was removed from your BookStreak library and wasn't synced. Add it back in the app to sync it.",
+        "%1 books were removed from your BookStreak library and weren't synced. Add them back in the app to sync them.",
+        skipped_removed), skipped_removed)
     if result.ok then
         if result.queued then
             UIManager:show(InfoMessage:new{
@@ -375,7 +380,8 @@ function BookStreakSync:_showSyncResult(result)
             })
         elseif (result.books_synced or 0) + (result.books_unlinked or 0) == 0 then
             UIManager:show(InfoMessage:new{
-                text = _("Already up to date. No new reading data to sync."),
+                text = skipped_removed > 0 and skipped_removed_msg
+                    or _("Already up to date. No new reading data to sync."),
             })
         else
             local total_books = (result.books_synced or 0) + (result.books_unlinked or 0)
@@ -396,6 +402,11 @@ function BookStreakSync:_showSyncResult(result)
                 if msg ~= "" then msg = msg .. "\n\n" end
                 local book_list = table.concat(errored_books, ", ")
                 msg = msg .. T(_("Could not sync: %1\n\nTap 'Sync now' to retry. If the issue persists, email support@bookstreak.quest."), book_list)
+            end
+
+            if skipped_removed > 0 then
+                if msg ~= "" then msg = msg .. "\n\n" end
+                msg = msg .. skipped_removed_msg
             end
 
             local skipped_books = result.annotations_skipped_books or {}

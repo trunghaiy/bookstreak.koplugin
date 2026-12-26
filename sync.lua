@@ -372,6 +372,7 @@ function Sync:syncAll(full, on_progress)
 
     local total_synced = 0
     local total_unlinked = 0
+    local total_skipped_removed = 0
     local total_sessions = 0
     local total_annotations = 0
     local total_annotations_sent = 0
@@ -402,15 +403,36 @@ function Sync:syncAll(full, on_progress)
 
         local timeout = full and 120 or 30
         local result = self.api:post(payload, timeout)
-        if not result or result.status ~= "ok" then
-            logger.warn("BookStreak: syncAll — chunk failed, queuing")
+        if not result then
+            logger.warn("BookStreak: syncAll — HTTP request failed (no response)")
             self.queue:enqueue(payload)
             return {
                 ok = false,
                 queued = true,
-                error = "Sync failed at book " .. offset,
+                error = "Could not reach server. Check your internet connection.",
                 books_synced = total_synced,
                 books_unlinked = total_unlinked,
+                books_skipped_removed = total_skipped_removed,
+                sessions_created = total_sessions,
+                annotations_created = total_annotations,
+            }
+        end
+        if result.status ~= "ok" then
+            local details = ""
+            if result.error_details and #result.error_details > 0 then
+                details = table.concat(result.error_details, "; ")
+                logger.warn("BookStreak: syncAll — server errors:", details)
+            else
+                logger.warn("BookStreak: syncAll — server returned status:", result.status or "nil")
+            end
+            self.queue:enqueue(payload)
+            return {
+                ok = false,
+                queued = true,
+                error = details ~= "" and details or "Server error",
+                books_synced = total_synced,
+                books_unlinked = total_unlinked,
+                books_skipped_removed = total_skipped_removed,
                 sessions_created = total_sessions,
                 annotations_created = total_annotations,
             }
@@ -418,6 +440,7 @@ function Sync:syncAll(full, on_progress)
 
         total_synced = total_synced + (result.books_synced or 0)
         total_unlinked = total_unlinked + (result.books_unlinked or 0)
+        total_skipped_removed = total_skipped_removed + (result.books_skipped_removed or 0)
         total_sessions = total_sessions + (result.sessions_created or 0)
         total_annotations = total_annotations + (result.annotations_created or 0)
         last_server_time = result.server_time or os.time()
@@ -453,6 +476,7 @@ function Sync:syncAll(full, on_progress)
         ok = true,
         books_synced = total_synced,
         books_unlinked = total_unlinked,
+        books_skipped_removed = total_skipped_removed,
         sessions_created = total_sessions,
         annotations_created = total_annotations,
         annotations_sent = total_annotations_sent,

@@ -2,6 +2,11 @@
 
 
 
+## 1.0.5 (2026-12-26)
+
+- Sync now tells you how many books it skipped because you removed them from your BookStreak library, instead of saying "Already up to date". Add them back in the app to sync them again.
+
+
 ## 1.0.4 (2026-10-08)
 
 - sync standalone notes (not attached to highlights) as separate entries
