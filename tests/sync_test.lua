@@ -43,6 +43,56 @@ assert(books["abc123"].pages == 700,
 print("PASS: reflow does not override book.pages")
 
 -- ============================================================
+-- Test: each page counts against the page count of the moment it was read
+-- ============================================================
+-- KOReader numbers a page by the layout of the moment it was read and keeps that
+-- layout's total beside it; its own page_stat view rescales page * pages / total_pages.
+
+local function sent_pages(rows)
+    local grouped = sync:_groupByBook(rows)
+    local pages = {}
+    for _, ps in ipairs(grouped[rows[1].md5].page_stats) do table.insert(pages, string.format("%.0f", ps.page)) end
+    return table.concat(pages, ",")
+end
+
+local rescale_cases = {
+    { name = "page 321 read in a 330-page layout is sent as page 681 of 700",
+      rows = reflow_rows, want = "50,100,424,681" },
+    { name = "page 600 read in a 700-page layout is sent as page 283 of 330",
+      rows = {
+          { md5 = "big2small", title = "B", authors = "A", pages = 330, page = 600, start_time = 1000, duration = 60, total_pages = 700 },
+          { md5 = "big2small", title = "B", authors = "A", pages = 330, page = 300, start_time = 2000, duration = 60, total_pages = 330 },
+      },
+      want = "283,300" },
+}
+
+for _, c in ipairs(rescale_cases) do
+    local got = sent_pages(c.rows)
+    assert(got == c.want, "FAIL: " .. c.name .. ": want pages " .. c.want .. ", got " .. got)
+    print("PASS: " .. c.name)
+end
+
+-- ============================================================
+-- Test: a session's page count is the screens read, whatever the layout
+-- ============================================================
+
+local hundred_rows = {}
+for page = 601, 700 do
+    table.insert(hundred_rows, { md5 = "hundred", title = "B", authors = "A", pages = 330, page = page,
+        start_time = page * 60, duration = 60, total_pages = 700 })
+end
+
+local seen, screens = {}, 0
+for _, ps in ipairs(sync:_groupByBook(hundred_rows)["hundred"].page_stats) do
+    if not seen[ps.page] then
+        seen[ps.page] = true
+        screens = screens + 1
+    end
+end
+assert(screens == 100, "FAIL: 100 pages read in a 700-page layout should count 100, got " .. screens)
+print("PASS: 100 pages read in a 700-page layout count 100 on a 330-page book")
+
+-- ============================================================
 -- Test: when book.pages is nil/0, fall back to psd.total_pages
 -- ============================================================
 -- Some KOReader installs store 0 in book.pages for certain formats.

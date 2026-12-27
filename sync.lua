@@ -114,8 +114,18 @@ function Sync:_groupByBook(rows)
             books[md5].pages = row.total_pages
         end
 
+        -- A page is numbered by the layout it was read in, so it is rescaled to the
+        -- book's current page count. It stays fractional: rounding would merge
+        -- screens, and the server counts distinct pages.
+        local page = row.page
+        local pages = books[md5].pages
+        if page and pages and pages > 0 and row.total_pages and row.total_pages > 0
+            and row.total_pages ~= pages then
+            page = math.min(pages, page * pages / row.total_pages)
+        end
+
         table.insert(books[md5].page_stats, {
-            page = row.page,
+            page = page,
             start_time = row.start_time,
             duration = row.duration,
         })
@@ -279,6 +289,7 @@ function Sync:_buildPayload(books, book_order, since_timestamp, md5_to_path)
             title = b.title,
             authors = b.authors,
             pages = b.pages,
+            pages_rescaled = true,
             series = b.series,
             isbn = isbn,
             sessions = sessions,

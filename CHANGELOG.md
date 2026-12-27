@@ -2,6 +2,11 @@
 
 
 
+## 1.0.6 (2026-12-27)
+
+- Your progress stays right after you change the font size or layout. Before, a book could show the wrong progress or be marked finished too early.
+
+
 ## 1.0.5 (2026-12-26)
 
 - Sync now tells you how many books it skipped because you removed them from your BookStreak library, instead of saying "Already up to date". Add them back in the app to sync them again.
