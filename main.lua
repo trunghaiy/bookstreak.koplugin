@@ -373,12 +373,17 @@ function BookStreakSync:_showSyncResult(result)
     local skipped_removed_msg = T(N_("1 book was removed from your BookStreak library and wasn't synced. Add it back in the app to sync it.",
         "%1 books were removed from your BookStreak library and weren't synced. Add them back in the app to sync them.",
         skipped_removed), skipped_removed)
+    local left_out = {}
+    for _, book in ipairs(result.left_out or {}) do
+        table.insert(left_out, T("%1 (%2)", book.title, book.reason))
+    end
+    local left_out_msg = #left_out > 0 and T(_("Not saved in full:\n%1"), table.concat(left_out, "\n")) or nil
     if result.ok then
         if result.queued then
             UIManager:show(InfoMessage:new{
                 text = _("No WiFi available. Reading data queued and will sync when you're online."),
             })
-        elseif (result.books_synced or 0) + (result.books_unlinked or 0) == 0 then
+        elseif (result.books_synced or 0) + (result.books_unlinked or 0) == 0 and not left_out_msg then
             UIManager:show(InfoMessage:new{
                 text = skipped_removed > 0 and skipped_removed_msg
                     or _("Already up to date. No new reading data to sync."),
@@ -404,6 +409,11 @@ function BookStreakSync:_showSyncResult(result)
                 msg = msg .. T(_("Could not sync: %1\n\nTap 'Sync now' to retry. If the issue persists, email support@bookstreak.quest."), book_list)
             end
 
+            if left_out_msg then
+                if msg ~= "" then msg = msg .. "\n\n" end
+                msg = msg .. left_out_msg
+            end
+
             if skipped_removed > 0 then
                 if msg ~= "" then msg = msg .. "\n\n" end
                 msg = msg .. skipped_removed_msg
@@ -422,7 +432,8 @@ function BookStreakSync:_showSyncResult(result)
     else
         self._settings:recordSyncFailure(result.error)
         UIManager:show(InfoMessage:new{
-            text = T(_("Sync failed: %1\n\nYour data has been queued. Tap 'Sync now' to retry."), result.error or "unknown error"),
+            text = T(_("Sync failed: %1\n\nYour data has been queued. Tap 'Sync now' to retry."), result.error or "unknown error")
+                .. (left_out_msg and "\n\n" .. left_out_msg or ""),
         })
     end
 end
@@ -526,12 +537,6 @@ function BookStreakSync:onReaderReady()
         local result = self._sync:syncAll()
         if result.ok and not result.queued and result.books_synced and result.books_synced > 0 then
             logger.info("BookStreak: Synced on reader ready —", result.books_synced, "books")
-        end
-        if NetworkMgr:isOnline() and self._queue:size() > 0 then
-            local sent = self._queue:flush()
-            if sent > 0 then
-                logger.info("BookStreak: Flushed", sent, "queued payloads on reader ready")
-            end
         end
     end)
 end

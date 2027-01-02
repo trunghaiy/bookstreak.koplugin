@@ -24,8 +24,8 @@ Sync your KOReader reading sessions, highlights, and notes to [BookStreak](https
 
 ## Setup
 
-1. In the BookStreak app, go to **Settings > KOReader Sync** to find your username and password
-2. In KOReader, open the hamburger menu (top bar) > **BookStreak Sync** > enter your **Username** and **Password**
+1. In the BookStreak app, go to **Settings > KOReader Sync** and tap **Get Setup Code**
+2. In KOReader, open the **Tools** menu, go to its second page, and tap **BookStreak Sync > Setup with code**. Enter the code, then tap **Sync now**
 3. That's it! Every time you close a book, your reading data syncs to BookStreak
 
 ## What Syncs

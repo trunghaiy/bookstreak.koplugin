@@ -2,6 +2,15 @@
 
 
 
+## 1.0.7 (2027-01-02)
+
+- Sync now tells you which books weren't saved in full, and why.
+- Reading waiting to be sent is kept if your e-reader loses power, and a sync that fails partway no longer loses the books after it.
+- Notes you add later to a highlight now arrive, including ones written offline.
+- Large libraries are sent in smaller parts, so a long list of books gets through.
+- Your book's language is sent along, so BookStreak finds the right edition.
+
+
 ## 1.0.6 (2026-12-27)
 
 - Your progress stays right after you change the font size or layout. Before, a book could show the wrong progress or be marked finished too early.

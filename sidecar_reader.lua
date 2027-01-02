@@ -32,7 +32,9 @@ function SidecarReader:_parseTimestamp(datetime_str)
     })
 end
 
-function SidecarReader:getAnnotations(book_path, since_timestamp)
+--- The book's highlights and notes stamped after `after` (all of them when nil), and the
+-- newest stamp in the file. KOReader saves this file minutes after a highlight is made.
+function SidecarReader:getAnnotations(book_path, after)
     local meta_path = self:_getSidecarPath(book_path)
     logger.info("BookStreak: getAnnotations — meta_path =", meta_path or "nil")
     if not meta_path then return {} end
@@ -58,9 +60,13 @@ function SidecarReader:getAnnotations(book_path, since_timestamp)
     logger.info("BookStreak: getAnnotations — total annotations in metadata:", #annotations_list)
 
     local results = {}
+    local newest
     for _, ann in ipairs(annotations_list) do
-        local ts = self:_parseTimestamp(ann.datetime)
-        if ts >= since_timestamp then
+        -- KOReader keeps `datetime` as the creation time and stamps `datetime_updated`
+        -- (same format, since v2025.04) when a note is added or changed.
+        local ts = self:_parseTimestamp(ann.datetime_updated or ann.datetime)
+        newest = math.max(newest or ts, ts)
+        if not after or ts > after then
             local drawer = ann.drawer
             local note = ann.note
             local text = ann.text
@@ -111,9 +117,9 @@ function SidecarReader:getAnnotations(book_path, since_timestamp)
         ::continue::
     end
 
-    logger.info("BookStreak: getAnnotations — after since_timestamp filter:", #results)
+    logger.info("BookStreak: getAnnotations — new since the last sync:", #results)
 
-    return results
+    return results, newest
 end
 
 return SidecarReader

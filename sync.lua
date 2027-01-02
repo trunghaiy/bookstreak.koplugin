@@ -5,9 +5,6 @@ local NetworkMgr = require("ui/network/manager")
 
 local Sync = {}
 
-local MAX_BOOKS_PER_CHUNK = 50
-
-
 function Sync:new(settings, api, queue, sidecar_reader)
     local o = {}
     setmetatable(o, { __index = self })
@@ -37,7 +34,8 @@ function Sync:_getDeviceInfo()
     return device_name, device_id
 end
 
-function Sync:_queryNewPageStats(since_timestamp)
+--- The pages read after a time that weren't sent yet, or every page from 0. With an md5, that book's only.
+function Sync:_queryNewPageStats(since_timestamp, md5)
     local db_path = self:_getDbPath()
 
     local ok_open, conn = pcall(SQ3.open, db_path, "rw")
@@ -51,15 +49,14 @@ function Sync:_queryNewPageStats(since_timestamp)
         local stmt = conn:prepare([[
             SELECT psd.id_book, psd.page, psd.start_time, psd.duration, psd.total_pages,
                    b.title, b.authors, b.pages, b.series, b.md5,
-                   b.notes, b.highlights
+                   b.notes, b.highlights, b.language
             FROM page_stat_data psd
             JOIN book b ON b.id = psd.id_book
-            WHERE psd.start_time > ?
-            ORDER BY psd.id_book, psd.start_time
+            WHERE psd.start_time > ?]] .. (md5 and " AND b.md5 = ?" or "") .. [[ ORDER BY psd.id_book, psd.start_time
         ]])
-        stmt:bind(since_timestamp)
+        if md5 then stmt:bind(since_timestamp, md5) else stmt:bind(since_timestamp) end
         for row in stmt:rows() do
-            table.insert(results, {
+            local page_stat = {
                 id_book = tonumber(row[1]),
                 page = tonumber(row[2]),
                 start_time = tonumber(row[3]),
@@ -72,7 +69,11 @@ function Sync:_queryNewPageStats(since_timestamp)
                 md5 = row[10] and tostring(row[10]) or nil,
                 notes = tonumber(row[11]) or 0,
                 highlights = tonumber(row[12]) or 0,
-            })
+                language = row[13] and tostring(row[13]) or nil,
+            }
+            if since_timestamp == 0 or not self.settings:isPageSent(page_stat) then
+                table.insert(results, page_stat)
+            end
         end
         return results
     end)
@@ -87,13 +88,18 @@ function Sync:_queryNewPageStats(since_timestamp)
     return rows
 end
 
+--- The rows by book, the books in order, and the titles KOReader has no file ID for.
 function Sync:_groupByBook(rows)
     local books = {}
     local book_order = {}
+    local without_id = {}
 
     for _, row in ipairs(rows) do
         local md5 = row.md5
-        if not md5 or md5 == "" then goto continue end
+        if not md5 or md5 == "" then
+            without_id[row.title or "Unknown"] = true
+            goto continue
+        end
 
         if not books[md5] then
             books[md5] = {
@@ -105,6 +111,7 @@ function Sync:_groupByBook(rows)
                 page_stats = {},
                 notes = row.notes or 0,
                 highlights = row.highlights or 0,
+                language = row.language,
             }
             table.insert(book_order, md5)
         end
@@ -132,7 +139,7 @@ function Sync:_groupByBook(rows)
         ::continue::
     end
 
-    return books, book_order
+    return books, book_order, without_id
 end
 
 function Sync:_groupByDate(page_stats)
@@ -266,9 +273,10 @@ function Sync:_buildPayload(books, book_order, since_timestamp, md5_to_path)
 
         logger.info("BookStreak: _buildPayload — md5 =", md5, "file_path =", file_path or "nil")
 
-        local annotations = {}
+        local annotations, annotations_until = {}, nil
         if sync_annotations and file_path then
-            annotations = self.sidecar_reader:getAnnotations(file_path, since_timestamp)
+            local after = since_timestamp > 0 and self.settings:getAnnotationsSentUntil(md5) or nil
+            annotations, annotations_until = self.sidecar_reader:getAnnotations(file_path, after)
             logger.info("BookStreak: _buildPayload — annotations returned:", #annotations, "for", md5)
         elseif sync_annotations and not file_path then
             local known_count = (b.highlights or 0) + (b.notes or 0)
@@ -291,9 +299,11 @@ function Sync:_buildPayload(books, book_order, since_timestamp, md5_to_path)
             pages = b.pages,
             pages_rescaled = true,
             series = b.series,
+            language = b.language,
             isbn = isbn,
             sessions = sessions,
             annotations = annotations,
+            annotations_until = annotations_until,
         })
     end
 
@@ -349,7 +359,7 @@ function Sync:syncAll(full, on_progress)
         return { ok = false, error = "Not configured" }
     end
 
-    local since = full and 0 or self.settings:getLastSyncTime()
+    local since = full and 0 or self.settings:getPagesSentUntil()
     logger.info("BookStreak: syncAll since_timestamp =", since, "full =", full or false)
 
     local rows = self:_queryNewPageStats(since)
@@ -368,16 +378,23 @@ function Sync:syncAll(full, on_progress)
         return { ok = true, books_synced = 0, sessions_created = 0, annotations_created = 0 }
     end
 
-    local books, book_order = self:_groupByBook(rows)
+    local books, book_order, without_id = self:_groupByBook(rows)
     local total_books = #book_order
 
     logger.info("BookStreak: syncAll —", total_books, "books to sync")
 
     local md5_to_path = self:_buildHistoryMap()
 
+    local function chunk_from(offset)
+        local chunk_order = {}
+        for i = offset, math.min(offset + self.queue.MAX_BOOKS - 1, total_books) do
+            table.insert(chunk_order, book_order[i])
+        end
+        return self:_buildPayload(books, chunk_order, since, md5_to_path)
+    end
+
     if not NetworkMgr:isOnline() then
-        local payload = self:_buildPayload(books, book_order, since, md5_to_path)
-        self.queue:enqueue(payload)
+        for offset = 1, total_books, self.queue.MAX_BOOKS do self.queue:enqueue(chunk_from(offset)) end
         return { ok = true, queued = true, books_synced = 0, sessions_created = 0, annotations_created = 0 }
     end
 
@@ -390,92 +407,77 @@ function Sync:syncAll(full, on_progress)
     local total_errored = 0
     local all_errored_books = {}
     local all_skipped_books = {}
+    local left_out = {}
+    for title in pairs(without_id) do table.insert(left_out, { title = title, reason = "it has no file ID" }) end
     local last_server_time = nil
-    local offset = 1
+    local failure = nil
+    local no_answer = false
+    local unsent = {}
 
-    while offset <= total_books do
-        local chunk_order = {}
-        for i = offset, math.min(offset + MAX_BOOKS_PER_CHUNK - 1, total_books) do
-            table.insert(chunk_order, book_order[i])
-        end
-
-        local payload = self:_buildPayload(books, chunk_order, since, md5_to_path)
+    for offset = 1, total_books, self.queue.MAX_BOOKS do
+        local payload = chunk_from(offset)
         total_annotations_sent = total_annotations_sent + (payload.annotations_sent or 0)
         for _, title in ipairs(payload.annotations_skipped_books or {}) do
             table.insert(all_skipped_books, title)
         end
 
         logger.info("BookStreak: syncAll — sending chunk",
-            offset, "-", offset + #chunk_order - 1, "of", total_books)
+            offset, "-", offset + #payload.books - 1, "of", total_books)
 
         if on_progress then
             on_progress(offset - 1, total_books)
         end
 
-        local timeout = full and 120 or 30
-        local result = self.api:post(payload, timeout)
-        if not result then
-            logger.warn("BookStreak: syncAll — HTTP request failed (no response)")
-            self.queue:enqueue(payload)
-            return {
-                ok = false,
-                queued = true,
-                error = "Could not reach server. Check your internet connection.",
-                books_synced = total_synced,
-                books_unlinked = total_unlinked,
-                books_skipped_removed = total_skipped_removed,
-                sessions_created = total_sessions,
-                annotations_created = total_annotations,
-            }
-        end
-        if result.status ~= "ok" then
-            local details = ""
-            if result.error_details and #result.error_details > 0 then
-                details = table.concat(result.error_details, "; ")
-                logger.warn("BookStreak: syncAll — server errors:", details)
+        -- Wi-Fi lost or the server silent: the rest is queued without waiting for each push to time out.
+        local pushes = not no_answer and NetworkMgr:isOnline() and self.queue:send(payload, full and 120 or 30)
+            or { { books = payload.books, rest = payload, no_answer = true } }
+
+        for _, push in ipairs(pushes) do
+            local result = push.result
+            if push.rest then table.insert(unsent, push.rest) end
+            no_answer = no_answer or push.no_answer
+            for _, book in ipairs(result and result.left_out or {}) do table.insert(left_out, book) end
+
+            if not result then
+                logger.warn("BookStreak: syncAll — HTTP request failed (no response)")
+                failure = failure or "Could not reach server. Check your internet connection."
+            elseif result.status ~= "ok" then
+                local details = table.concat(result.error_details or {}, "; ")
+                logger.warn("BookStreak: syncAll — server returned status:", result.status or "nil", details)
+                failure = failure or (details ~= "" and details or "Server error")
             else
-                logger.warn("BookStreak: syncAll — server returned status:", result.status or "nil")
-            end
-            self.queue:enqueue(payload)
-            return {
-                ok = false,
-                queued = true,
-                error = details ~= "" and details or "Server error",
-                books_synced = total_synced,
-                books_unlinked = total_unlinked,
-                books_skipped_removed = total_skipped_removed,
-                sessions_created = total_sessions,
-                annotations_created = total_annotations,
-            }
-        end
+                last_server_time = result.server_time or os.time()
+                self.settings:recordAnnotationsSent(push.books, result.books_failed, last_server_time)
 
-        total_synced = total_synced + (result.books_synced or 0)
-        total_unlinked = total_unlinked + (result.books_unlinked or 0)
-        total_skipped_removed = total_skipped_removed + (result.books_skipped_removed or 0)
-        total_sessions = total_sessions + (result.sessions_created or 0)
-        total_annotations = total_annotations + (result.annotations_created or 0)
-        last_server_time = result.server_time or os.time()
+                total_synced = total_synced + (result.books_synced or 0)
+                total_unlinked = total_unlinked + (result.books_unlinked or 0)
+                total_skipped_removed = total_skipped_removed + (result.books_skipped_removed or 0)
+                total_sessions = total_sessions + (result.sessions_created or 0)
+                total_annotations = total_annotations + (result.annotations_created or 0)
 
-        if result.books_errored and result.books_errored > 0 then
-            total_errored = total_errored + result.books_errored
-            logger.warn("BookStreak: syncAll —", result.books_errored, "books errored in this chunk")
-            if result.error_details then
-                for _, detail in ipairs(result.error_details) do
-                    logger.warn("BookStreak: error_detail:", detail)
-                    local book_name = detail:match("^(.-):")
-                    if book_name and book_name ~= "" then
-                        table.insert(all_errored_books, book_name)
+                if result.books_errored and result.books_errored > 0 then
+                    total_errored = total_errored + result.books_errored
+                    logger.warn("BookStreak: syncAll —", result.books_errored, "books errored in this chunk")
+                    for _, detail in ipairs(result.error_details or {}) do
+                        logger.warn("BookStreak: error_detail:", detail)
+                        local book_name = detail:match("^(.-):")
+                        if book_name and book_name ~= "" then
+                            table.insert(all_errored_books, book_name)
+                        end
                     end
                 end
             end
         end
-
-        offset = offset + MAX_BOOKS_PER_CHUNK
     end
 
-    if last_server_time then
-        self.settings:recordSync(last_server_time, total_synced, total_sessions)
-        self.queue:flush()
+    -- Before this sync's own leftovers are queued, so they wait for a later flush.
+    if last_server_time and not no_answer then self.queue:flush() end
+    local all_saved = true
+    for _, payload in ipairs(unsent) do all_saved = self.queue:enqueue(payload) and all_saved end
+    if not all_saved then failure = "Could not save what is left to send. Check the free space on your device." end
+    -- With nothing stored, or leftovers not saved, the next sync sends it all again.
+    if last_server_time and all_saved then
+        self.settings:recordSync(last_server_time, rows, {}, total_synced, total_sessions)
     end
 
     logger.info("BookStreak: syncAll — complete: books_synced =",
@@ -484,7 +486,9 @@ function Sync:syncAll(full, on_progress)
         "annotations_sent =", total_annotations_sent)
 
     return {
-        ok = true,
+        ok = failure == nil,
+        queued = failure ~= nil,
+        error = failure,
         books_synced = total_synced,
         books_unlinked = total_unlinked,
         books_skipped_removed = total_skipped_removed,
@@ -494,13 +498,14 @@ function Sync:syncAll(full, on_progress)
         annotations_skipped_books = all_skipped_books,
         books_errored = total_errored,
         errored_books = all_errored_books,
+        left_out = left_out,
     }
 end
 
 function Sync:syncBook(book_path)
     if not self.settings:isConfigured() then return { ok = false } end
 
-    local since = self.settings:getLastSyncTime()
+    local since = self.settings:getPagesSentUntil()
     logger.info("BookStreak: syncBook path =", book_path, "since =", since)
 
     local DocSettings = require("docsettings")
@@ -517,20 +522,31 @@ function Sync:syncBook(book_path)
     end
     logger.info("BookStreak: syncBook md5 =", md5)
 
-    local rows = self:_queryNewPageStats(since)
-    if not rows then
-        logger.warn("BookStreak: syncBook — query returned nil")
-        return { ok = false }
+    local only_annotations = false
+    local function book_rows_since(timestamp)
+        local rows = self:_queryNewPageStats(timestamp, only_annotations and md5 or nil)
+        if not rows then return nil end
+        local book_rows, other_rows = {}, {}
+        for _, row in ipairs(rows) do
+            if row.md5 == md5 then
+                table.insert(book_rows, row)
+            elseif row.md5 and row.md5 ~= "" then
+                table.insert(other_rows, row)
+            end
+        end
+        return book_rows, other_rows
     end
 
-    logger.info("BookStreak: syncBook — total rows from DB:", #rows)
-
-    -- Filter to just this book's md5
-    local book_rows = {}
-    for _, row in ipairs(rows) do
-        if row.md5 == md5 then
-            table.insert(book_rows, row)
-        end
+    local book_rows, other_rows = book_rows_since(since)
+    if book_rows and #book_rows == 0 and self.settings:get("sync_annotations")
+        and #self.sidecar_reader:getAnnotations(book_path, self.settings:getAnnotationsSentUntil(md5)) > 0 then
+        -- Only a highlight or note is new: older rows give the book's title and pages, not reading to send.
+        only_annotations = true
+        book_rows = book_rows_since(0)
+    end
+    if not book_rows then
+        logger.warn("BookStreak: syncBook — query returned nil")
+        return { ok = false }
     end
 
     logger.info("BookStreak: syncBook — rows matching md5:", #book_rows)
@@ -541,6 +557,7 @@ function Sync:syncBook(book_path)
     end
 
     local books, book_order = self:_groupByBook(book_rows)
+    if only_annotations then books[md5].page_stats = {} end
     local md5_to_path = { [md5] = book_path }
     local payload = self:_buildPayload(books, book_order, since, md5_to_path)
 
@@ -565,14 +582,22 @@ function Sync:syncBook(book_path)
     end
 
     local annotations_sent = payload.annotations_sent or 0
-    local result = self.api:post(payload)
+    local push = self.queue:send(payload)[1]
+    local result = push.result
+    -- Every sync that records what it sent also tries the queue, so older batches use up their tries.
+    if result and result.status == "ok" then self.queue:flush() end
+    if push.rest then self.queue:enqueue(push.rest) end
     if result and result.status == "ok" then
         logger.info("BookStreak: syncBook — server: books_synced =",
             result.books_synced, "sessions_created =", result.sessions_created,
             "annotations_created =", result.annotations_created,
             "annotations_sent =", annotations_sent)
+        local server_time = result.server_time or os.time()
+        self.settings:recordAnnotationsSent(payload.books, result.books_failed, server_time)
         self.settings:recordSync(
-            result.server_time or os.time(),
+            server_time,
+            only_annotations and {} or book_rows,
+            other_rows,
             result.books_synced or 0,
             result.sessions_created or 0
         )
@@ -584,8 +609,7 @@ function Sync:syncBook(book_path)
             annotations_skipped_books = payload.annotations_skipped_books or {},
         }
     else
-        logger.warn("BookStreak: syncBook — post failed, queuing")
-        self.queue:enqueue(payload)
+        logger.warn("BookStreak: syncBook — post failed")
         return { ok = false, queued = true }
     end
 end
